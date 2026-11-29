@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 import os
+import time
 import requests
 from threading import Thread
 
@@ -13,18 +14,17 @@ from telegram.ext import (
 )
 
 # ══════════════════════════════════════════════════════════════════════════
-#  ⚙️  কনফিগারেশন — এই ৪টি জায়গা বদলান
+#  ⚙️ কনফিগারেশন
 # ══════════════════════════════════════════════════════════════════════════
 BOT_TOKEN = os.environ.get("BOT_TOKEN")
 if not BOT_TOKEN:
     raise ValueError("BOT_TOKEN environment variable missing!")
 
-ADMIN_USERNAME       = "@AHAD_VAI_S1"   # 👈 আপনার এডমিন ইউজারনেম (@ সহ)
-DEFAULT_SIGNAL_CHAT_ID = -1005939365148       # 👈 গ্রুপ/চ্যানেলের ID (মাইনাস সহ)
-AUTHORIZED_USERS     = [8164888241]              # 👈 আপনার টেলিগ্রাম ID (1005939365148)
+ADMIN_USERNAME = "@AHAD_VAI_S1" 
+DEFAULT_SIGNAL_CHAT_ID = -1005939365148
+AUTHORIZED_USERS = [8164888241]
 
 HISTORY_URL = "https://draw.ar-lottery01.com/WinGo/WinGo_30S/GetHistoryIssuePage.json"
-CONFIG_FILE = "rifu_config.json"
 
 logging.basicConfig(format="%(asctime)s - %(levelname)s - %(message)s", level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -38,17 +38,6 @@ def bnum(x):
 
 def is_authorized(uid):
     return not AUTHORIZED_USERS or uid in AUTHORIZED_USERS
-
-def load_config():
-    try:
-        with open(CONFIG_FILE, "r") as f:
-            return json.load(f)
-    except Exception:
-        return {"signal_chat_id": DEFAULT_SIGNAL_CHAT_ID}
-
-def save_config(cfg):
-    with open(CONFIG_FILE, "w") as f:
-        json.dump(cfg, f)
 
 # ══════════════════════════════════════════════════════════════════════════
 #  মেসেজ টেমপ্লেট
@@ -84,9 +73,23 @@ PERMISSION_MSG = (
     "╚═══════ 🎯 ══════╝"
 )
 
-def build_signal_msg(period, target, nums, pattern_name):
+PREPARATION_MSG = (
+    "╔══════════════╗\n"
+    "║ 🚀 প্রস্তুত হয়ে যান 🚀║\n"
+    "║   🎉 শুরু করার প্রস্তুতি 🎉\n"
+    "╠══════════════╣\n"
+    "┃ 🔥 ধাপের নিয়ম 🔥\n"
+    "┣━━━━━━━━━━━━━━┫\n"
+    "┃ 🎯 ৭ থেকে ৮ স্টেপ\n"
+    "┃    মেনটেন করবেন।\n"
+    "┃\n"
+    "┃ 🏆 ৯ স্টেপ হলে ভালো।\n"
+    "┃ 💎 শুভকামনা রইল\n"
+    "╚══════════════╝"
+)
+
+def build_signal_msg(period, target, nums, pattern):
     target_disp = "𝗕𝗜𝗚" if target == "BIG" else "𝗦𝗠𝗔𝗟𝗟"
-    nums_str = f"[{bnum(nums[0])}]<>[{bnum(nums[1])}]"
     return (
         "╭━━━━━━━━━━━━━━━━╮\n"
         "┃ 🎯 ꫝʜ 𝗩𝗜𝗣 𝗤𝗢𝗥𝗘 ‏༄࿐\n"
@@ -97,24 +100,20 @@ def build_signal_msg(period, target, nums, pattern_name):
         "┃\n"
         f"┣ 🎯 লক্ষ্য ➤ {target_disp} ❮❮❮\n"
         "┃\n"
-        f"┣ 🔢 সংখ্যা ➤ {nums_str}\n"
+        f"┣ 🔢 সংখ্যা ➤ [{bnum(nums[0])}]<>[{bnum(nums[1])}]\n"
         "┃\n"
         "┣ 🧩 প্যাটার্ন\n"
-        f"┃ ➤ {pattern_name}\n"
+        f"┃ ➤ {pattern}\n"
         "┣━━━━━━━━━━━━━━━━┫\n"
         "┃ ✅ 𝟵𝟴% নিশ্চিত\n"
         "╰━━━━━━━━━━━━━━━━╯"
     )
 
-def build_result_msg(period, target, nums, pattern_name, actual, is_win):
+def build_result_msg(period, target, nums, pattern, is_win):
     target_disp = "𝗕𝗜𝗚" if target == "BIG" else "𝗦𝗠𝗔𝗟𝗟"
-    nums_str = f"[{bnum(nums[0])}]•[{bnum(nums[1])}]"
-    if is_win:
-        status_line = f"┣🎯 লক্ষ্য ➤ {target_disp} ➤ WIN ✅\n"
-        nums_line   = f"┣🔢 সংখ্যা ➤ {nums_str} ❮❮ 𝗪𝗶𝗻🏆\n"
-    else:
-        status_line = f"┣🎯 লক্ষ্য ➤ {target_disp} ➤ LOSS ❌\n"
-        nums_line   = f"┣🔢 সংখ্যা ➤ {nums_str} ❮❮ 𝗟𝗼𝘀𝘀🏆\n"
+    status_txt = "WIN ✅" if is_win else "LOSS ❌"
+    suffix_txt = "𝗪𝗶𝗻🏆" if is_win else "𝗟𝗼𝘀𝘀🏆"
+    
     return (
         "╭━━━━━━━━━━━━━━━━━╮\n"
         "┃ 🎯 ꫝʜ 𝗩𝗜𝗣 𝗤𝗢𝗥𝗘\n"
@@ -123,123 +122,134 @@ def build_result_msg(period, target, nums, pattern_name, actual, is_win):
         "┃ 📅 পিরিয়ড\n"
         f"┃ ➤ {bnum(period)}\n"
         "┃\n"
-        f"{status_line}"
+        f"┣🎯 লক্ষ্য ➤ {target_disp} ➤ {status_txt}\n"
         "┃\n"
-        f"{nums_line}"
+        f"┣🔢 সংখ্যা ➤ [{bnum(nums[0])}]•{{{bnum(nums[1])} ❮❮ {suffix_txt}\n"
         "┃\n"
         "┣🧩 প্যাটার্ন\n"
-        f"┃ ➤ {pattern_name}\n"
+        f"┃ ➤ {pattern}\n"
         "┣━━━━━━━━━━━━━━━━━┫\n"
         "┃ ✅ 𝟵𝟴% নিশ্চিত\n"
         "╰━━━━━━━━━━━━━━━━━╯"
     )
 
 # ══════════════════════════════════════════════════════════════════════════
-#  🧠 প্রেডিকশন লজিক (HTML ফাইল থেকে ১:১ কপি)
+#  🧠 HTML লজিক
 # ══════════════════════════════════════════════════════════════════════════
 def generate_prediction(history_list):
-    """
-    history_list[0] = সর্বশেষ রেজাল্ট
-    trend[0] = সর্বশেষ, trend[1] = তার আগের, trend[2] = তার আগের
-    """
-    trend = []
-    for item in history_list[:3]:
-        num = int(item["number"])
-        trend.append("BIG" if num >= 5 else "SMALL")
+    trend = [("BIG" if int(item["number"]) >= 5 else "SMALL") for item in history_list[:3]]
 
     if trend[0] == trend[1]:
-        # RIFU TRICK — পরেরটা opposite হবে
         target = "SMALL" if trend[0] == "BIG" else "BIG"
-        pattern_name = "𝟮𝟬. 𝟯-𝟯 ট্রিপল ক্যাসকেড"
+        pattern = "𝟮𝟬. 𝟯-𝟯 ট্রিপল ক্যাসকেড"
     else:
-        # RIFU SURESHOT — ট্রেন্ড ফলো
         target = trend[0]
-        pattern_name = "𝟮𝟬. ট্রেন্ড ফলো"
+        pattern = "𝟮𝟬. ট্রেন্ড ফলো"
 
-    # ULTA LOGIC — HTML এর মতোই opposite নাম্বার দেখাবে
     if target == "BIG":
-        nums = [0, 2]      # BIG আসবে → ছোট নাম্বার দেখাবে
+        nums = [0, 2]
     else:
-        nums = [7, 9]      # SMALL আসবে → বড় নাম্বার দেখাবে
+        nums = [7, 9]
 
-    return target, nums, pattern_name
+    return target, nums, pattern
 
 # ══════════════════════════════════════════════════════════════════════════
 #  API
 # ══════════════════════════════════════════════════════════════════════════
 def fetch_history():
-    r = requests.get(HISTORY_URL, timeout=10)
-    data = r.json()
-    if data.get("code") != 0:
-        return []
-    return data["data"]["list"]
-
-async def wait_for_result(period, max_wait=75):
-    for _ in range(max_wait // 3):
-        await asyncio.sleep(3)
-        try:
-            for item in fetch_history():
-                if str(item["issueNumber"]) == str(period):
-                    return int(item["number"])
-        except Exception:
-            pass
-    return None
+    try:
+        r = requests.get(HISTORY_URL, timeout=10)
+        data = r.json()
+        if data.get("code") == 0:
+            return data["data"]["list"]
+    except Exception:
+        pass
+    return []
 
 # ══════════════════════════════════════════════════════════════════════════
-#  🚀 সিগন্যাল ইঞ্জিন (অটো লুপ)
+#  🚀 সিগন্যাল ইঞ্জিন (HTML এর মতো ঘড়ির কাঁটা ধরে চলবে)
 # ══════════════════════════════════════════════════════════════════════════
 async def engine_loop(context: ContextTypes.DEFAULT_TYPE):
-    bot = context.bot
+    chat_id = DEFAULT_SIGNAL_CHAT_ID
+    
+    # ১. শুরুতে সাথে সাথে প্রস্তুতি মেসেজ
+    await context.bot.send_message(chat_id, PREPARATION_MSG)
+    
+    last_processed_period = None
+
     while context.bot_data.get("engine_running"):
         try:
-            chat_id = load_config()["signal_chat_id"]
+            # সর্বশেষ রেজাল্ট চেক করা
             lst = fetch_history()
             if not lst:
-                await asyncio.sleep(5)
+                await asyncio.sleep(1)
                 continue
 
             latest_period = str(lst[0]["issueNumber"])
-            next_period   = str(int(latest_period) + 1)
+            
+            # যদি নতুন পিরিয়ড হয় (একই পিরিয়ডে বারবার সিগন্যাল যাবে না)
+            if latest_period != last_processed_period:
+                last_processed_period = latest_period
+                next_period = str(int(latest_period) + 1)
 
-            # এই ট্রানজিশনে আগেই সিগন্যাল পাঠানো হয়েছে?
-            if context.bot_data.get("last_signal_period") == latest_period:
-                await asyncio.sleep(2)
-                continue
+                # প্রেডিকশন তৈরি
+                target, nums, pattern = generate_prediction(lst)
 
-            target, nums, pattern = generate_prediction(lst)
-
-            # সিগন্যাল পাঠাও
-            try:
-                await bot.send_message(chat_id, build_signal_msg(next_period, target, nums, pattern))
-            except Exception as e:
-                logger.error(f"Signal send failed: {e}")
-                context.bot_data["last_signal_period"] = latest_period
-                await asyncio.sleep(5)
-                continue
-
-            context.bot_data["last_signal_period"] = latest_period
-
-            # রেজাল্টের অপেক্ষা
-            actual_num = await wait_for_result(next_period)
-            if actual_num is None:
+                # ২. সাথে সাথে সিগন্যাল মেসেজ পাঠানো (কোনো দেরি নেই)
                 try:
-                    await bot.send_message(chat_id, f"⚠️ Period {next_period} result timeout.")
-                except Exception:
-                    pass
-                continue
+                    await context.bot.send_message(chat_id, build_signal_msg(next_period, target, nums, pattern))
+                except Exception as e:
+                    logger.error(f"Signal send failed: {e}")
 
-            actual = "BIG" if actual_num >= 5 else "SMALL"
-            is_win = (target == actual)
+                # ৩. HTML এর মতো টাইমার হিসাব (কত সেকেন্ড বাকি আছে)
+                # WinGo 30S গেম ০ এবং ৩০ সেকেন্ডে রিসেট হয়
+                current_sec = int(time.time()) % 30
+                wait_time = 30 - current_sec
+                
+                # API আপডেট হতে ২-৩ সেকেন্ড সময় লাগে, তাই ৩ সেকেন্ড বাড়তি অপেক্ষা
+                wait_time = wait_time + 3 
+                
+                logger.info(f"Period {next_period} er jonno {wait_time} seconds wait korchi...")
+                await asyncio.sleep(wait_time)
 
-            await bot.send_message(
-                chat_id,
-                build_result_msg(next_period, target, nums, pattern, actual, is_win)
-            )
+                # স্টপ চাপা হয়েছে কিনা চেক
+                if not context.bot_data.get("engine_running"):
+                    break
+                
+                # ৪. রেজাল্ট চেক করা
+                actual_num = None
+                # রেজাল্ট পেতে ৩-৪ বার চেষ্টা করবে (যদি API দেরি করে)
+                for _ in range(4):
+                    new_lst = fetch_history()
+                    for item in new_lst:
+                        if str(item["issueNumber"]) == next_period:
+                            actual_num = int(item["number"])
+                            break
+                    if actual_num is not None:
+                        break
+                    await asyncio.sleep(2)
+                
+                # ৫. WIN/LOSS মেসেজ পাঠানো
+                if actual_num is not None:
+                    actual = "BIG" if actual_num >= 5 else "SMALL"
+                    is_win = (target == actual)
+                    try:
+                        await context.bot.send_message(chat_id, build_result_msg(next_period, target, nums, pattern, is_win))
+                    except Exception as e:
+                        logger.error(f"Result send failed: {e}")
+                else:
+                    try:
+                        await context.bot.send_message(chat_id, f"⚠️ Period {next_period} result timeout.")
+                    except:
+                        pass
 
+        except asyncio.CancelledError:
+            break
         except Exception as e:
             logger.error(f"Engine error: {e}")
-
-        await asyncio.sleep(3)
+            
+        # লুপ আবার শুরু হবে, সাথে সাথে পরের পিরিয়ডের সিগন্যাল চলে যাবে
+        await asyncio.sleep(1)
 
 # ══════════════════════════════════════════════════════════════════════════
 #  হ্যান্ডলার
@@ -251,38 +261,10 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     keyboard = [
-        [InlineKeyboardButton("START ✅", callback_data="start_engine")],
-        [InlineKeyboardButton("STOP ❌",  callback_data="stop_engine")],
+        [InlineKeyboardButton("START ✅", callback_data="start_engine"),
+         InlineKeyboardButton("STOP ❌",  callback_data="stop_engine")]
     ]
     await update.message.reply_text(WELCOME_MSG, reply_markup=InlineKeyboardMarkup(keyboard))
-
-async def cmd_stop(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not is_authorized(update.effective_user.id):
-        await update.message.reply_text(PERMISSION_MSG); return
-    context.bot_data["engine_running"] = False
-    await update.message.reply_text("🛑 Engine stopped.")
-
-async def cmd_setchat(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not is_authorized(update.effective_user.id):
-        await update.message.reply_text(PERMISSION_MSG); return
-
-    if not context.args:
-        cfg = load_config()
-        await update.message.reply_text(
-            f"📌 Current signal chat ID: `{cfg['signal_chat_id']}`\n"
-            "ব্যবহার: `/setchat -1001234567890`",
-            parse_mode="Markdown",
-        )
-        return
-
-    try:
-        new_id = int(context.args[0])
-    except ValueError:
-        await update.message.reply_text("❌ ভুল ID। মাইনাস সহ নাম্বার দিন (যেমন -1001234567890)।")
-        return
-
-    save_config({"signal_chat_id": new_id})
-    await update.message.reply_text(f"✅ সিগন্যাল চ্যাট ID সেট হয়েছে: `{new_id}`", parse_mode="Markdown")
 
 async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
@@ -294,28 +276,36 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if q.data == "start_engine":
         if context.bot_data.get("engine_running"):
-            await q.message.reply_text("⚠️ Engine already running!")
+            await q.message.reply_text("⚠️ ইঞ্জিন ইতিমধ্যেই চলছে!")
             return
-        chat_id = load_config()["signal_chat_id"]
+        
         context.bot_data["engine_running"] = True
-        context.bot_data["last_signal_period"] = None
-        asyncio.create_task(engine_loop(context))
-        await q.message.reply_text(
-            f"✅ Engine started!\nপ্রতি ৩০ সেকেন্ডে সিগন্যাল যাবে → `{chat_id}`",
-            parse_mode="Markdown",
-        )
+        
+        # ব্যাকগ্রাউন্ডে ইঞ্জিন চালু (কোনো অপেক্ষা নেই, সাথে সাথে শুরু)
+        task = asyncio.create_task(engine_loop(context))
+        context.bot_data["engine_task"] = task
+        
+        await q.message.reply_text("✅ ইঞ্জিন চালু হয়েছে! সিগন্যাল যাওয়া শুরু হচ্ছে...")
 
     elif q.data == "stop_engine":
+        if not context.bot_data.get("engine_running"):
+            await q.message.reply_text("⚠️ ইঞ্জিন বন্ধ আছে।")
+            return
+            
+        # সাথে সাথে বন্ধ
         context.bot_data["engine_running"] = False
-        await q.message.reply_text("🛑 Engine stopped.")
+        task = context.bot_data.get("engine_task")
+        if task:
+            task.cancel()
+            
+        await q.message.reply_text("🛑 ইঞ্জিন বন্ধ করা হয়েছে।")
 
 async def catch_all(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """অননুমোদিত ইউজার যেকোনো মেসেজ দিলে permission দেখাবে, ভিতরে ঢুকতে পারবে না।"""
     if not is_authorized(update.effective_user.id):
         await update.message.reply_text(PERMISSION_MSG)
 
 # ══════════════════════════════════════════════════════════════════════════
-#  Render Keep-Alive
+#  MAIN
 # ══════════════════════════════════════════════════════════════════════════
 flask_app = Flask(__name__)
 
@@ -326,15 +316,11 @@ def home():
 def keep_alive():
     Thread(target=lambda: flask_app.run(host="0.0.0.0", port=8080), daemon=True).start()
 
-# ══════════════════════════════════════════════════════════════════════════
-#  MAIN
-# ══════════════════════════════════════════════════════════════════════════
 def main():
     keep_alive()
     app = Application.builder().token(BOT_TOKEN).build()
+    
     app.add_handler(CommandHandler("start", cmd_start))
-    app.add_handler(CommandHandler("stop",  cmd_stop))
-    app.add_handler(CommandHandler("setchat", cmd_setchat))
     app.add_handler(CallbackQueryHandler(callback_handler))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, catch_all))
 
