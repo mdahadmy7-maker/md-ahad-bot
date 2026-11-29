@@ -26,9 +26,29 @@ DEFAULT_SIGNAL_CHAT_ID = -1005939365148
 AUTHORIZED_USERS = [7083673844]
 
 HISTORY_URL = "https://draw.ar-lottery01.com/WinGo/WinGo_30S/GetHistoryIssuePage.json"
+STATE_FILE = "engine_state.json"
 
 logging.basicConfig(format="%(asctime)s - %(levelname)s - %(message)s", level=logging.INFO)
 logger = logging.getLogger(__name__)
+
+# ══════════════════════════════════════════════════════════════════════════
+#  স্টেট সেভ ও লোড করার হেল্পার (রিস্টার্ট হলেও মনে রাখার জন্য)
+# ══════════════════════════════════════════════════════════════════════════
+def save_state(is_running):
+    try:
+        with open(STATE_FILE, "w") as f:
+            json.dump({"running": is_running}, f)
+    except Exception as e:
+        logger.error(f"State save error: {e}")
+
+def load_state():
+    try:
+        if os.path.exists(STATE_FILE):
+            with open(STATE_FILE, "r") as f:
+                return json.load(f).get("running", False)
+    except Exception as e:
+        logger.error(f"State load error: {e}")
+    return False
 
 # ══════════════════════════════════════════════════════════════════════════
 #  হেল্পার
@@ -125,8 +145,6 @@ def build_signal_msg(period, target, nums, pattern):
 def build_result_msg(period, target, nums, pattern, is_win, is_jackpot, actual_num):
     target_disp = "𝗕𝗜𝗚" if target == "BIG" else "𝗦𝗠𝗔𝗟𝗟"
     
-    # ✅ আপনি বলেছেন জ্যাকপট হলেও সেখানে 'WIN' দেখাতে।
-    # তাই is_jackpot অথবা is_win যেকোনোটা True হলেই WIN দেখাবে।
     if is_jackpot or is_win:
         status_txt = "WIN ✅"
         suffix_txt = "𝗪𝗶𝗻🏆"
@@ -155,7 +173,7 @@ def build_result_msg(period, target, nums, pattern, is_win, is_jackpot, actual_n
     )
 
 # ══════════════════════════════════════════════════════════════════════════
-#  🧠 HTML এর মতো হুবহু লজিক
+#  🧠 লজিক
 # ══════════════════════════════════════════════════════════════════════════
 def generate_prediction(history_list):
     trend = []
@@ -170,11 +188,10 @@ def generate_prediction(history_list):
         target = trend[0]
         pattern = "𝟮𝟬. ট্রেন্ড ফলো"
 
-    # HTML এর মতো "আল্টা" টার্গেট নাম্বার
     if target == "BIG":
-        nums = [0, 2]  # BIG হলে 0 আর 2 খুঁজবে
+        nums = [0, 2]  
     else:
-        nums = [7, 9]  # SMALL হলে 7 আর 9 খুঁজবে (জ্যাকপট)
+        nums = [7, 9]  
 
     return target, nums, pattern
 
@@ -195,10 +212,8 @@ def fetch_history():
             data = res.json()
             if data.get("code") == 0:
                 return data["data"]["list"]
-        else:
-            logger.warning(f"Direct fetch HTTP {res.status_code} - Switching to Proxy")
     except Exception as e:
-        logger.error(f"Direct fetch failed: {e}")
+        pass
 
     encoded_url = quote(url)
     proxies = [
@@ -213,7 +228,6 @@ def fetch_history():
             if res.status_code == 200:
                 data = res.json()
                 if data.get("code") == 0:
-                    logger.info("Successfully fetched via Proxy")
                     return data["data"]["list"]
         except Exception:
             continue
@@ -223,22 +237,21 @@ def fetch_history():
 # ══════════════════════════════════════════════════════════════════════════
 #  🚀 সিগন্যাল ইঞ্জিন
 # ══════════════════════════════════════════════════════════════════════════
-async def engine_loop(context: ContextTypes.DEFAULT_TYPE):
+async def engine_loop(app: Application):
     chat_id = DEFAULT_SIGNAL_CHAT_ID
     
     try:
-        await context.bot.send_message(chat_id, PREPARATION_MSG)
+        await app.bot.send_message(chat_id, PREPARATION_MSG)
     except Exception as e:
         logger.error(f"Failed to send preparation: {e}")
     
     last_period = None
 
-    while context.bot_data.get("engine_running"):
+    while app.bot_data.get("engine_running"):
         try:
             lst = fetch_history()
             
             if not lst:
-                logger.warning("API returned empty list. Retrying...")
                 await asyncio.sleep(2)
                 continue
             
@@ -251,42 +264,43 @@ async def engine_loop(context: ContextTypes.DEFAULT_TYPE):
                 target, nums, pattern = generate_prediction(lst)
 
                 try:
-                    await context.bot.send_message(chat_id, build_signal_msg(next_period, target, nums, pattern))
+                    await app.bot.send_message(chat_id, build_signal_msg(next_period, target, nums, pattern))
                 except Exception as e:
                     logger.error(f"Signal send failed: {e}")
 
                 current_sec = int(time.time()) % 30
-                wait_time = 30 - current_sec + 3
+                wait_time = 30 - current_sec + 5
                 await asyncio.sleep(wait_time)
 
-                if not context.bot_data.get("engine_running"):
+                if not app.bot_data.get("engine_running"):
                     break
                 
                 actual_num = None
-                for _ in range(5):
+                for _ in range(15):
                     new_lst = fetch_history()
-                    for item in new_lst:
-                        if str(item["issueNumber"]) == next_period:
-                            actual_num = get_result_val(item)
-                            break
+                    if new_lst:
+                        for item in new_lst:
+                            if str(item["issueNumber"]) == next_period:
+                                actual_num = get_result_val(item)
+                                break
                     if actual_num is not None:
                         break
                     await asyncio.sleep(2)
                 
-                # ✅ ৫. WIN/LOSS এবং JACKPOT চেক লজিক
                 if actual_num is not None:
                     actual = "BIG" if actual_num >= 5 else "SMALL"
-                    
-                    # সিগন্যাল সঠিক কিনা
                     is_win = (target == actual)
-                    
-                    # নাম্বারটি জ্যাকপট (9,7 বা 0,2) কিনা
                     is_jackpot = (actual_num == nums[0] or actual_num == nums[1])
                     
                     try:
-                        await context.bot.send_message(chat_id, build_result_msg(next_period, target, nums, pattern, is_win, is_jackpot, actual_num))
+                        await app.bot.send_message(chat_id, build_result_msg(next_period, target, nums, pattern, is_win, is_jackpot, actual_num))
                     except Exception as e:
                         logger.error(f"Result send failed: {e}")
+                else:
+                    try:
+                        await app.bot.send_message(chat_id, f"⚠️ পিরিয়ড {next_period} এর রেজাল্ট API তে পাওয়া যায়নি।")
+                    except Exception:
+                        pass
 
         except asyncio.CancelledError:
             break
@@ -320,17 +334,21 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if q.data == "start_engine":
         if context.bot_data.get("engine_running"):
+            await q.message.reply_text("⚠️ ইঞ্জিন ইতিমধ্যেই চালু আছে!")
             return
         
         context.bot_data["engine_running"] = True
-        task = asyncio.create_task(engine_loop(context))
+        save_state(True)  # ✅ ফাইলে সেভ করলো
+        task = asyncio.create_task(engine_loop(context.application))
         context.bot_data["engine_task"] = task
+        await q.message.reply_text("✅ ইঞ্জিন চালু করা হয়েছে।")
 
     elif q.data == "stop_engine":
         if not context.bot_data.get("engine_running"):
             return
             
         context.bot_data["engine_running"] = False
+        save_state(False)  # ✅ ফাইলে সেভ করলো বন্ধ করা হয়েছে
         task = context.bot_data.get("engine_task")
         if task:
             task.cancel()
@@ -351,18 +369,28 @@ def home():
     return "RIFU VIP QORE BOT is running ✅"
 
 def keep_alive():
-    Thread(target=lambda: flask_app.run(host="0.0.0.0", port=8080), daemon=True).start()
+    port = int(os.environ.get("PORT", 8080))
+    Thread(target=lambda: flask_app.run(host="0.0.0.0", port=port), daemon=True).start()
+
+# ✅ সার্ভার রিস্টার্ট হলে অটো চেক করবে আগে চালু ছিল কিনা
+async def post_init(app: Application):
+    if load_state():
+        logger.info("🔄 অটো-রিস্টার্ট: আগের স্টেট অনুযায়ী ইঞ্জিন চালু হচ্ছে...")
+        app.bot_data["engine_running"] = True
+        app.bot_data["engine_task"] = asyncio.create_task(engine_loop(app))
+    else:
+        app.bot_data["engine_running"] = False
 
 def main():
     keep_alive()
-    app = Application.builder().token(BOT_TOKEN).build()
+    app = Application.builder().token(BOT_TOKEN).post_init(post_init).build()
     
     app.add_handler(CommandHandler("start", cmd_start))
     app.add_handler(CallbackQueryHandler(callback_handler))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, catch_all))
 
     logger.info("🚀 RIFU VIP QORE bot চালু হয়েছে...")
-    app.run_polling()
+    app.run_polling(drop_pending_updates=True)
 
 if __name__ == "__main__":
     main()
