@@ -3,8 +3,7 @@ import json
 import logging
 import os
 import time
-import httpx
-from urllib.parse import quote
+import cloudscraper  # Cloudflare বাইপাসের জন্য
 from threading import Thread
 
 from flask import Flask
@@ -171,32 +170,39 @@ def generate_prediction(history_list):
     return target, nums, pattern
 
 # ══════════════════════════════════════════════════════════════════════════
-#  API (Async Request + Proxy Fallback)
+#  API (Cloudscraper দিয়ে Cloudflare বাইপাস)
 # ══════════════════════════════════════════════════════════════════════════
-async def fetch_history():
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-        "Accept": "application/json, text/plain, */*",
-    }
+def fetch_history():
+    # Cloudscraper তৈরি (ব্রাউজারের মতো আচরণ করবে)
+    scraper = cloudscraper.create_scraper(
+        browser={
+            'browser': 'chrome',
+            'platform': 'windows',
+            'desktop': True
+        }
+    )
     
-    # ১. সরাসরি API, ২. অলঅরিজিনস প্রক্সি, ৩. কর্সপ্রক্সি
-    urls = [
-        HISTORY_URL + "?t=" + str(int(time.time() * 1000)),
-        f"https://api.allorigins.win/raw?url={quote(HISTORY_URL)}",
-        f"https://corsproxy.io/?{quote(HISTORY_URL)}"
-    ]
+    # URL-এ pageSize এবং pageNo যোগ করা হলো
+    url = f"{HISTORY_URL}?pageSize=10&pageNo=1&t={int(time.time() * 1000)}"
     
-    for url in urls:
-        try:
-            async with httpx.AsyncClient() as client:
-                r = await client.get(url, headers=headers, timeout=8)
-                if r.status_code == 200:
-                    data = r.json()
-                    if data.get("code") == 0:
-                        return data["data"]["list"]
-        except Exception:
-            continue # যদি একটি ফেইল করে, পরেরটি ট্রাই করবে
+    try:
+        # রিকোয়েস্ট পাঠানো
+        response = scraper.get(url, timeout=15)
+        
+        # যদি Cloudflare চ্যালেঞ্জ আসে (status_code 403 বা 503)
+        if response.status_code != 200:
+            logger.warning(f"HTTP {response.status_code} - Cloudflare may be blocking.")
+            return []
+        
+        data = response.json()
+        if data.get("code") == 0:
+            return data["data"]["list"]
+        else:
+            logger.error(f"API returned code {data.get('code')}")
             
+    except Exception as e:
+        logger.error(f"Fetch Error: {e}")
+        
     return []
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -212,22 +218,17 @@ async def engine_loop(context: ContextTypes.DEFAULT_TYPE):
         logger.error(f"Failed to send preparation: {e}")
     
     last_period = None
-    api_error_sent = False
 
     while context.bot_data.get("engine_running"):
         try:
-            lst = await fetch_history()
+            # ২. ডাটা ফেচ করা
+            lst = fetch_history()
             
             if not lst:
-                if not api_error_sent:
-                    api_error_sent = True
-                    try:
-                        await context.bot.send_message(chat_id, "⚠️ গেম সার্ভার থেকে ডাটা পাওয়া যাচ্ছে না। বট বার বার চেষ্টা করছে...")
-                    except: pass
-                await asyncio.sleep(3)
+                # যদি ডাটা না আসে, ২ সেকেন্ড পর আবার চেষ্টা করবে (বারবার মেসেজ দেবে না)
+                await asyncio.sleep(2)
                 continue
             
-            api_error_sent = False
             latest_period = str(lst[0]["issueNumber"])
             
             if latest_period != last_period:
@@ -236,13 +237,13 @@ async def engine_loop(context: ContextTypes.DEFAULT_TYPE):
 
                 target, nums, pattern = generate_prediction(lst)
 
-                # ২. সিগন্যাল পাঠানো
+                # ৩. সিগন্যাল পাঠানো
                 try:
                     await context.bot.send_message(chat_id, build_signal_msg(next_period, target, nums, pattern))
                 except Exception as e:
                     logger.error(f"Signal send failed: {e}")
 
-                # ৩. টাইমার হিসাব (ঠিক HTML এর মতো)
+                # ৪. টাইমার (৩০ সেকেন্ড)
                 current_sec = int(time.time()) % 30
                 wait_time = 30 - current_sec + 3 # ৩ সেকেন্ড বাফার
                 await asyncio.sleep(wait_time)
@@ -250,10 +251,10 @@ async def engine_loop(context: ContextTypes.DEFAULT_TYPE):
                 if not context.bot_data.get("engine_running"):
                     break
                 
-                # ৪. রেজাল্ট চেক (সর্বোচ্চ ৫ বার চেষ্টা করবে)
+                # ৫. রেজাল্ট চেক
                 actual_num = None
                 for _ in range(5):
-                    new_lst = await fetch_history()
+                    new_lst = fetch_history()
                     for item in new_lst:
                         if str(item["issueNumber"]) == next_period:
                             actual_num = get_result_val(item)
@@ -262,7 +263,7 @@ async def engine_loop(context: ContextTypes.DEFAULT_TYPE):
                         break
                     await asyncio.sleep(2)
                 
-                # ৫. WIN/LOSS মেসেজ
+                # ৬. WIN/LOSS মেসেজ
                 if actual_num is not None:
                     actual = "BIG" if actual_num >= 5 else "SMALL"
                     is_win = (target == actual)
@@ -270,10 +271,6 @@ async def engine_loop(context: ContextTypes.DEFAULT_TYPE):
                         await context.bot.send_message(chat_id, build_result_msg(next_period, target, nums, pattern, is_win))
                     except Exception as e:
                         logger.error(f"Result send failed: {e}")
-                else:
-                    try:
-                        await context.bot.send_message(chat_id, f"⚠️ Period {next_period} result timeout.")
-                    except: pass
 
         except asyncio.CancelledError:
             break
@@ -310,8 +307,6 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         
         context.bot_data["engine_running"] = True
-        
-        # "✅ ইঞ্জিন চালু হয়েছে" মেসেজ বাদ দেওয়া হয়েছে। সরাসরি টাস্ক চালু হবে।
         task = asyncio.create_task(engine_loop(context))
         context.bot_data["engine_task"] = task
 
@@ -324,7 +319,7 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if task:
             task.cancel()
             
-        await q.message.reply_text("🛑 ইঞ্জিন বন্ধ করা হয়েছে।")
+        await q.message.reply_text("🛑 ইঞ্জিন বন্ধ করা হয়েছে।")
 
 async def catch_all(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_authorized(update.effective_user.id):
