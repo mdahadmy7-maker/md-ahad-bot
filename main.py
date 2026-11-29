@@ -3,7 +3,8 @@ import json
 import logging
 import os
 import time
-import requests
+import httpx
+from urllib.parse import quote
 from threading import Thread
 
 from flask import Flask
@@ -40,11 +41,11 @@ def is_authorized(uid):
     return not AUTHORIZED_USERS or uid in AUTHORIZED_USERS
 
 def get_result_val(item):
-    """API থেকে আসা ডাটা সেফলি নাম্বারে কনভার্ট করে (কমা থাকলেও ক্র্যাশ করবে না)"""
+    """API থেকে আসা ডাটা সেফলি হ্যান্ডেল করে (1,2,3,4,5 কে যোগ করে)"""
     n = str(item.get("number", "0"))
     if "," in n:
         try:
-            return sum(int(x) for x in n.split(",")) # HTML এর মতো সেফ ওয়ে
+            return sum(int(x) for x in n.split(","))
         except:
             return 0
     try:
@@ -170,22 +171,32 @@ def generate_prediction(history_list):
     return target, nums, pattern
 
 # ══════════════════════════════════════════════════════════════════════════
-#  API (ব্রাউজারের মতো হেডার যুক্ত)
+#  API (Async Request + Proxy Fallback)
 # ══════════════════════════════════════════════════════════════════════════
-def fetch_history():
+async def fetch_history():
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
         "Accept": "application/json, text/plain, */*",
-        "Accept-Language": "en-US,en;q=0.9",
     }
-    try:
-        url = HISTORY_URL + "?t=" + str(int(time.time() * 1000))
-        r = requests.get(url, headers=headers, timeout=10)
-        data = r.json()
-        if data.get("code") == 0:
-            return data["data"]["list"]
-    except Exception as e:
-        logger.error(f"Fetch Error: {e}")
+    
+    # ১. সরাসরি API, ২. অলঅরিজিনস প্রক্সি, ৩. কর্সপ্রক্সি
+    urls = [
+        HISTORY_URL + "?t=" + str(int(time.time() * 1000)),
+        f"https://api.allorigins.win/raw?url={quote(HISTORY_URL)}",
+        f"https://corsproxy.io/?{quote(HISTORY_URL)}"
+    ]
+    
+    for url in urls:
+        try:
+            async with httpx.AsyncClient() as client:
+                r = await client.get(url, headers=headers, timeout=8)
+                if r.status_code == 200:
+                    data = r.json()
+                    if data.get("code") == 0:
+                        return data["data"]["list"]
+        except Exception:
+            continue # যদি একটি ফেইল করে, পরেরটি ট্রাই করবে
+            
     return []
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -205,15 +216,14 @@ async def engine_loop(context: ContextTypes.DEFAULT_TYPE):
 
     while context.bot_data.get("engine_running"):
         try:
-            lst = fetch_history()
+            lst = await fetch_history()
             
-            # যদি API ডাটা না দেয়, তবে চ্যানেলে মেসেজ দিয়ে জানাবে (যাতে বুঝতে পারেন)
             if not lst:
                 if not api_error_sent:
-                    try:
-                        await context.bot.send_message(chat_id, "⚠️ API থেকে ডাটা পাওয়া যাচ্ছে না, পুনরায় চেষ্টা চলছে...")
-                    except: pass
                     api_error_sent = True
+                    try:
+                        await context.bot.send_message(chat_id, "⚠️ গেম সার্ভার থেকে ডাটা পাওয়া যাচ্ছে না। বট বার বার চেষ্টা করছে...")
+                    except: pass
                 await asyncio.sleep(3)
                 continue
             
@@ -231,11 +241,8 @@ async def engine_loop(context: ContextTypes.DEFAULT_TYPE):
                     await context.bot.send_message(chat_id, build_signal_msg(next_period, target, nums, pattern))
                 except Exception as e:
                     logger.error(f"Signal send failed: {e}")
-                    try:
-                        await context.bot.send_message(chat_id, f"⚠️ সিগন্যাল পাঠাতে সমস্যা: {e}")
-                    except: pass
 
-                # ৩. টাইমার হিসাব (৩০ সেকেন্ড)
+                # ৩. টাইমার হিসাব (ঠিক HTML এর মতো)
                 current_sec = int(time.time()) % 30
                 wait_time = 30 - current_sec + 3 # ৩ সেকেন্ড বাফার
                 await asyncio.sleep(wait_time)
@@ -243,10 +250,10 @@ async def engine_loop(context: ContextTypes.DEFAULT_TYPE):
                 if not context.bot_data.get("engine_running"):
                     break
                 
-                # ৪. রেজাল্ট চেক
+                # ৪. রেজাল্ট চেক (সর্বোচ্চ ৫ বার চেষ্টা করবে)
                 actual_num = None
                 for _ in range(5):
-                    new_lst = fetch_history()
+                    new_lst = await fetch_history()
                     for item in new_lst:
                         if str(item["issueNumber"]) == next_period:
                             actual_num = get_result_val(item)
