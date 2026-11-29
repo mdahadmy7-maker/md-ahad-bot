@@ -122,17 +122,10 @@ def build_signal_msg(period, target, nums, pattern):
         "╰━━━━━━━━━━━━━━━━╯"
     )
 
-def build_result_msg(period, target, nums, pattern, is_win, is_jackpot, actual_num):
+def build_result_msg(period, target, nums, pattern, is_win):
     target_disp = "𝗕𝗜𝗚" if target == "BIG" else "𝗦𝗠𝗔𝗟𝗟"
-    
-    # ✅ আপনি বলেছেন জ্যাকপট হলেও সেখানে 'WIN' দেখাতে।
-    # তাই is_jackpot অথবা is_win যেকোনোটা True হলেই WIN দেখাবে।
-    if is_jackpot or is_win:
-        status_txt = "WIN ✅"
-        suffix_txt = "𝗪𝗶𝗻🏆"
-    else:
-        status_txt = "LOSS ❌"
-        suffix_txt = "𝗟𝗼𝘀𝘀🏆"
+    status_txt = "WIN ✅" if is_win else "LOSS ❌"
+    suffix_txt = "𝗪𝗶𝗻🏆" if is_win else "𝗟𝗼𝘀𝘀🏆"
     
     return (
         "╭━━━━━━━━━━━━━━━━━╮\n"
@@ -144,8 +137,7 @@ def build_result_msg(period, target, nums, pattern, is_win, is_jackpot, actual_n
         "┃\n"
         f"┣🎯 লক্ষ্য ➤ {target_disp} ➤ {status_txt}\n"
         "┃\n"
-        f"┣🔢 রেজাল্ট ➤ {bnum(actual_num)} নম্বর\n"
-        f"┣🔢 সংখ্যা ➤ [{bnum(nums[0])}]•[{bnum(nums[1])}] ❮❮ {suffix_txt}\n"
+        f"┣🔢 সংখ্যা ➤ [{bnum(nums[0])}]•{{{bnum(nums[1])} ❮❮ {suffix_txt}\n"
         "┃\n"
         "┣🧩 প্যাটার্ন\n"
         f"┃ ➤ {pattern}\n"
@@ -155,7 +147,7 @@ def build_result_msg(period, target, nums, pattern, is_win, is_jackpot, actual_n
     )
 
 # ══════════════════════════════════════════════════════════════════════════
-#  🧠 HTML এর মতো হুবহু লজিক
+#  🧠 HTML লজিক
 # ══════════════════════════════════════════════════════════════════════════
 def generate_prediction(history_list):
     trend = []
@@ -170,16 +162,15 @@ def generate_prediction(history_list):
         target = trend[0]
         pattern = "𝟮𝟬. ট্রেন্ড ফলো"
 
-    # HTML এর মতো "আল্টা" টার্গেট নাম্বার
     if target == "BIG":
-        nums = [0, 2]  # BIG হলে 0 আর 2 খুঁজবে
+        nums = [0, 2]
     else:
-        nums = [7, 9]  # SMALL হলে 7 আর 9 খুঁজবে (জ্যাকপট)
+        nums = [7, 9]
 
     return target, nums, pattern
 
 # ══════════════════════════════════════════════════════════════════════════
-#  API 
+#  API (ব্রাউজার TLS + ৩টি প্রক্সি ব্যাকআপ)
 # ══════════════════════════════════════════════════════════════════════════
 def fetch_history():
     url = f"{HISTORY_URL}?pageSize=10&pageNo=1&t={int(time.time() * 1000)}"
@@ -188,6 +179,7 @@ def fetch_history():
         "Accept": "application/json, text/plain, */*",
     }
     
+    # ১. সরাসরি curl_cffi দিয়ে চেষ্টা (Chrome ব্রাউজারের ছদ্মবেশে)
     try:
         session = cffi_requests.Session(impersonate="chrome124")
         res = session.get(url, headers=headers, timeout=10)
@@ -200,6 +192,7 @@ def fetch_history():
     except Exception as e:
         logger.error(f"Direct fetch failed: {e}")
 
+    # ২. প্রক্সি দিয়ে চেষ্টা (যদি সরাসরি ব্লক করে)
     encoded_url = quote(url)
     proxies = [
         f"https://api.allorigins.win/raw?url={encoded_url}",
@@ -226,6 +219,7 @@ def fetch_history():
 async def engine_loop(context: ContextTypes.DEFAULT_TYPE):
     chat_id = DEFAULT_SIGNAL_CHAT_ID
     
+    # ১. প্রস্তুতি মেসেজ
     try:
         await context.bot.send_message(chat_id, PREPARATION_MSG)
     except Exception as e:
@@ -237,6 +231,7 @@ async def engine_loop(context: ContextTypes.DEFAULT_TYPE):
         try:
             lst = fetch_history()
             
+            # যদি কোনোভাবে API ফেইল করে, সাথে সাথে চ্যানেলে জানাবে
             if not lst:
                 logger.warning("API returned empty list. Retrying...")
                 await asyncio.sleep(2)
@@ -250,18 +245,22 @@ async def engine_loop(context: ContextTypes.DEFAULT_TYPE):
 
                 target, nums, pattern = generate_prediction(lst)
 
+                # ২. সিগন্যাল মেসেজ (প্রস্তুতির পরপরই)
                 try:
                     await context.bot.send_message(chat_id, build_signal_msg(next_period, target, nums, pattern))
                 except Exception as e:
                     logger.error(f"Signal send failed: {e}")
 
+                # ৩. ৩০ সেকেন্ড অপেক্ষা (গেমের রেজাল্টের জন্য)
                 current_sec = int(time.time()) % 30
                 wait_time = 30 - current_sec + 3
                 await asyncio.sleep(wait_time)
 
+                # স্টপ চাপা হয়েছে কিনা চেক
                 if not context.bot_data.get("engine_running"):
                     break
                 
+                # ৪. রেজাল্ট চেক
                 actual_num = None
                 for _ in range(5):
                     new_lst = fetch_history()
@@ -273,18 +272,12 @@ async def engine_loop(context: ContextTypes.DEFAULT_TYPE):
                         break
                     await asyncio.sleep(2)
                 
-                # ✅ ৫. WIN/LOSS এবং JACKPOT চেক লজিক
+                # ৫. WIN/LOSS মেসেজ
                 if actual_num is not None:
                     actual = "BIG" if actual_num >= 5 else "SMALL"
-                    
-                    # সিগন্যাল সঠিক কিনা
                     is_win = (target == actual)
-                    
-                    # নাম্বারটি জ্যাকপট (9,7 বা 0,2) কিনা
-                    is_jackpot = (actual_num == nums[0] or actual_num == nums[1])
-                    
                     try:
-                        await context.bot.send_message(chat_id, build_result_msg(next_period, target, nums, pattern, is_win, is_jackpot, actual_num))
+                        await context.bot.send_message(chat_id, build_result_msg(next_period, target, nums, pattern, is_win))
                     except Exception as e:
                         logger.error(f"Result send failed: {e}")
 
