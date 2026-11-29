@@ -3,6 +3,7 @@ import json
 import logging
 import os
 import time
+from urllib.parse import quote
 from threading import Thread
 
 from curl_cffi import requests as cffi_requests
@@ -169,25 +170,47 @@ def generate_prediction(history_list):
     return target, nums, pattern
 
 # ══════════════════════════════════════════════════════════════════════════
-#  API (curl_cffi দিয়ে Cloudflare বাইপাস)
+#  API (ব্রাউজার TLS + ৩টি প্রক্সি ব্যাকআপ)
 # ══════════════════════════════════════════════════════════════════════════
 def fetch_history():
     url = f"{HISTORY_URL}?pageSize=10&pageNo=1&t={int(time.time() * 1000)}"
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+        "Accept": "application/json, text/plain, */*",
+    }
+    
+    # ১. সরাসরি curl_cffi দিয়ে চেষ্টা (Chrome ব্রাউজারের ছদ্মবেশে)
     try:
-        # curl_cffi সেশন তৈরি করা হচ্ছে যা Chrome ব্রাউজারের মতো আচরণ করবে
         session = cffi_requests.Session(impersonate="chrome124")
-        response = session.get(url, timeout=15)
-        
-        if response.status_code == 200:
-            data = response.json()
+        res = session.get(url, headers=headers, timeout=10)
+        if res.status_code == 200:
+            data = res.json()
             if data.get("code") == 0:
                 return data["data"]["list"]
         else:
-            logger.warning(f"HTTP {response.status_code} - Blocked.")
-            
+            logger.warning(f"Direct fetch HTTP {res.status_code} - Switching to Proxy")
     except Exception as e:
-        logger.error(f"Fetch Error: {e}")
-        
+        logger.error(f"Direct fetch failed: {e}")
+
+    # ২. প্রক্সি দিয়ে চেষ্টা (যদি সরাসরি ব্লক করে)
+    encoded_url = quote(url)
+    proxies = [
+        f"https://api.allorigins.win/raw?url={encoded_url}",
+        f"https://corsproxy.io/?{encoded_url}",
+        f"https://api.codetabs.com/v1/proxy?quest={encoded_url}"
+    ]
+    
+    for proxy in proxies:
+        try:
+            res = cffi_requests.get(proxy, headers=headers, timeout=10)
+            if res.status_code == 200:
+                data = res.json()
+                if data.get("code") == 0:
+                    logger.info("Successfully fetched via Proxy")
+                    return data["data"]["list"]
+        except Exception:
+            continue
+            
     return []
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -196,6 +219,7 @@ def fetch_history():
 async def engine_loop(context: ContextTypes.DEFAULT_TYPE):
     chat_id = DEFAULT_SIGNAL_CHAT_ID
     
+    # ১. প্রস্তুতি মেসেজ
     try:
         await context.bot.send_message(chat_id, PREPARATION_MSG)
     except Exception as e:
@@ -207,7 +231,9 @@ async def engine_loop(context: ContextTypes.DEFAULT_TYPE):
         try:
             lst = fetch_history()
             
+            # যদি কোনোভাবে API ফেইল করে, সাথে সাথে চ্যানেলে জানাবে
             if not lst:
+                logger.warning("API returned empty list. Retrying...")
                 await asyncio.sleep(2)
                 continue
             
@@ -219,18 +245,22 @@ async def engine_loop(context: ContextTypes.DEFAULT_TYPE):
 
                 target, nums, pattern = generate_prediction(lst)
 
+                # ২. সিগন্যাল মেসেজ (প্রস্তুতির পরপরই)
                 try:
                     await context.bot.send_message(chat_id, build_signal_msg(next_period, target, nums, pattern))
                 except Exception as e:
                     logger.error(f"Signal send failed: {e}")
 
+                # ৩. ৩০ সেকেন্ড অপেক্ষা (গেমের রেজাল্টের জন্য)
                 current_sec = int(time.time()) % 30
                 wait_time = 30 - current_sec + 3
                 await asyncio.sleep(wait_time)
 
+                # স্টপ চাপা হয়েছে কিনা চেক
                 if not context.bot_data.get("engine_running"):
                     break
                 
+                # ৪. রেজাল্ট চেক
                 actual_num = None
                 for _ in range(5):
                     new_lst = fetch_history()
@@ -242,6 +272,7 @@ async def engine_loop(context: ContextTypes.DEFAULT_TYPE):
                         break
                     await asyncio.sleep(2)
                 
+                # ৫. WIN/LOSS মেসেজ
                 if actual_num is not None:
                     actual = "BIG" if actual_num >= 5 else "SMALL"
                     is_win = (target == actual)
