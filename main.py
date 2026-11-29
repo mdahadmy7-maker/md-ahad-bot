@@ -3,9 +3,9 @@ import json
 import logging
 import os
 import time
-import cloudscraper  # Cloudflare বাইপাসের জন্য
 from threading import Thread
 
+from curl_cffi import requests as cffi_requests
 from flask import Flask
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import (
@@ -40,7 +40,6 @@ def is_authorized(uid):
     return not AUTHORIZED_USERS or uid in AUTHORIZED_USERS
 
 def get_result_val(item):
-    """API থেকে আসা ডাটা সেফলি হ্যান্ডেল করে (1,2,3,4,5 কে যোগ করে)"""
     n = str(item.get("number", "0"))
     if "," in n:
         try:
@@ -170,35 +169,21 @@ def generate_prediction(history_list):
     return target, nums, pattern
 
 # ══════════════════════════════════════════════════════════════════════════
-#  API (Cloudscraper দিয়ে Cloudflare বাইপাস)
+#  API (curl_cffi দিয়ে Cloudflare বাইপাস)
 # ══════════════════════════════════════════════════════════════════════════
 def fetch_history():
-    # Cloudscraper তৈরি (ব্রাউজারের মতো আচরণ করবে)
-    scraper = cloudscraper.create_scraper(
-        browser={
-            'browser': 'chrome',
-            'platform': 'windows',
-            'desktop': True
-        }
-    )
-    
-    # URL-এ pageSize এবং pageNo যোগ করা হলো
     url = f"{HISTORY_URL}?pageSize=10&pageNo=1&t={int(time.time() * 1000)}"
-    
     try:
-        # রিকোয়েস্ট পাঠানো
-        response = scraper.get(url, timeout=15)
+        # curl_cffi সেশন তৈরি করা হচ্ছে যা Chrome ব্রাউজারের মতো আচরণ করবে
+        session = cffi_requests.Session(impersonate="chrome124")
+        response = session.get(url, timeout=15)
         
-        # যদি Cloudflare চ্যালেঞ্জ আসে (status_code 403 বা 503)
-        if response.status_code != 200:
-            logger.warning(f"HTTP {response.status_code} - Cloudflare may be blocking.")
-            return []
-        
-        data = response.json()
-        if data.get("code") == 0:
-            return data["data"]["list"]
+        if response.status_code == 200:
+            data = response.json()
+            if data.get("code") == 0:
+                return data["data"]["list"]
         else:
-            logger.error(f"API returned code {data.get('code')}")
+            logger.warning(f"HTTP {response.status_code} - Blocked.")
             
     except Exception as e:
         logger.error(f"Fetch Error: {e}")
@@ -211,7 +196,6 @@ def fetch_history():
 async def engine_loop(context: ContextTypes.DEFAULT_TYPE):
     chat_id = DEFAULT_SIGNAL_CHAT_ID
     
-    # ১. শুরুতে প্রস্তুতি মেসেজ
     try:
         await context.bot.send_message(chat_id, PREPARATION_MSG)
     except Exception as e:
@@ -221,11 +205,9 @@ async def engine_loop(context: ContextTypes.DEFAULT_TYPE):
 
     while context.bot_data.get("engine_running"):
         try:
-            # ২. ডাটা ফেচ করা
             lst = fetch_history()
             
             if not lst:
-                # যদি ডাটা না আসে, ২ সেকেন্ড পর আবার চেষ্টা করবে (বারবার মেসেজ দেবে না)
                 await asyncio.sleep(2)
                 continue
             
@@ -237,21 +219,18 @@ async def engine_loop(context: ContextTypes.DEFAULT_TYPE):
 
                 target, nums, pattern = generate_prediction(lst)
 
-                # ৩. সিগন্যাল পাঠানো
                 try:
                     await context.bot.send_message(chat_id, build_signal_msg(next_period, target, nums, pattern))
                 except Exception as e:
                     logger.error(f"Signal send failed: {e}")
 
-                # ৪. টাইমার (৩০ সেকেন্ড)
                 current_sec = int(time.time()) % 30
-                wait_time = 30 - current_sec + 3 # ৩ সেকেন্ড বাফার
+                wait_time = 30 - current_sec + 3
                 await asyncio.sleep(wait_time)
 
                 if not context.bot_data.get("engine_running"):
                     break
                 
-                # ৫. রেজাল্ট চেক
                 actual_num = None
                 for _ in range(5):
                     new_lst = fetch_history()
@@ -263,7 +242,6 @@ async def engine_loop(context: ContextTypes.DEFAULT_TYPE):
                         break
                     await asyncio.sleep(2)
                 
-                # ৬. WIN/LOSS মেসেজ
                 if actual_num is not None:
                     actual = "BIG" if actual_num >= 5 else "SMALL"
                     is_win = (target == actual)
